@@ -1,0 +1,657 @@
+import {
+  formatPercent,
+  formatPrice,
+  getPriceByAxis,
+  type AxisPriceHolder,
+  type CurrencyAxis,
+} from "../price/analytics";
+
+export interface DiscordEmbedField {
+  name: string;
+  value: string;
+  inline?: boolean;
+}
+
+export interface DiscordEmbed {
+  title: string;
+  description?: string;
+  color: number;
+  fields?: DiscordEmbedField[];
+  footer?: { text: string };
+  timestamp?: string;
+}
+
+export interface DiscordWebhookPayload {
+  username?: string;
+  content?: string;
+  embeds: DiscordEmbed[];
+}
+
+export interface NotifySnapshotPoint extends AxisPriceHolder {
+  listingCount: number | null;
+  lowConfidence: boolean;
+  fetchedAt: string;
+}
+
+export interface NotifyItemState {
+  itemId: string;
+  nameEn: string;
+  nameJa: string | null;
+  category: string;
+  sparklineChange7d: number | null;
+  latest: NotifySnapshotPoint;
+  previous: NotifySnapshotPoint | null;
+  snapshot24h: NotifySnapshotPoint | null;
+}
+
+export interface WatchlistRuleInput {
+  id: number;
+  itemId: string;
+  axis: CurrencyAxis;
+  direction: "below" | "above";
+  threshold: number;
+  note: string | null;
+  enabled: boolean;
+}
+
+export interface FarmDigestEntry {
+  id: string;
+  name: string;
+  profitPerHourDivine: number;
+  roiPercent: number | null;
+  totalRuns: number;
+  lowSample: boolean;
+}
+
+export interface NotifyConfig {
+  rateChangeThresholdPercent: number;
+  moverThresholdPercent: number;
+  moverMinPriceDivine: number;
+  rateCooldownHours: number;
+  alertCooldownHours: number;
+  digestHoursJst: number[];
+  maxMoversPerSide: number;
+}
+
+export const DEFAULT_NOTIFY_CONFIG: NotifyConfig = {
+  rateChangeThresholdPercent: 3,
+  moverThresholdPercent: 15,
+  moverMinPriceDivine: 0.1,
+  rateCooldownHours: 3,
+  alertCooldownHours: 12,
+  digestHoursJst: [8, 20],
+  maxMoversPerSide: 5,
+};
+
+export interface MajorRateSnapshot {
+  exaltedPerDivine: number | null;
+  chaosPerDivine: number | null;
+  prevExaltedPerDivine: number | null;
+  prevChaosPerDivine: number | null;
+  exaltedChangePrevPercent: number | null;
+  chaosChangePrevPercent: number | null;
+  exaltedChange24hPercent: number | null;
+  chaosChange24hPercent: number | null;
+}
+
+export interface TriggeredRateAlert {
+  dedupeKey: string;
+  pairLabel: string;
+  currentRate: number;
+  previousRate: number;
+  changePercent: number;
+  unit: string;
+}
+
+export interface TriggeredMoverAlert {
+  dedupeKey: string;
+  itemId: string;
+  displayName: string;
+  currentDivine: number;
+  baselineDivine: number;
+  changePercent: number;
+  basisLabel: "24h" | "前回比";
+  direction: "up" | "down";
+}
+
+export interface TriggeredWatchAlert {
+  dedupeKey: string;
+  ruleId: number;
+  itemId: string;
+  displayName: string;
+  axis: CurrencyAxis;
+  direction: "below" | "above";
+  threshold: number;
+  currentPrice: number;
+  note: string | null;
+}
+
+export interface HourlyEvaluationResult {
+  rates: MajorRateSnapshot;
+  rateAlerts: TriggeredRateAlert[];
+  gainers: TriggeredMoverAlert[];
+  losers: TriggeredMoverAlert[];
+  watchAlerts: TriggeredWatchAlert[];
+  dedupeEntries: Array<{ dedupeKey: string; kind: "rate" | "mover" | "watch"; summary: string }>;
+}
+
+const AXIS_UNIT: Record<CurrencyAxis, string> = {
+  divine: "div",
+  exalted: "ex",
+  chaos: "c",
+};
+
+const COLOR_GOLD = 0xd4a853;
+const COLOR_GREEN = 0x4ade80;
+const COLOR_RED = 0xf87171;
+const COLOR_BLUE = 0x60a5fa;
+
+function pctDiff(current: number | null, base: number | null): number | null {
+  if (
+    current === null ||
+    base === null ||
+    !Number.isFinite(current) ||
+    !Number.isFinite(base) ||
+    base <= 0
+  ) {
+    return null;
+  }
+  return Math.round(((current - base) / base) * 10000) / 100;
+}
+
+function formatItemDisplay(item: { nameEn: string; nameJa: string | null }): string {
+  if (item.nameJa && item.nameJa !== item.nameEn) {
+    return `${item.nameJa} (${item.nameEn})`;
+  }
+  return item.nameEn;
+}
+
+function isInCooldown(
+  dedupeKey: string,
+  recentLogs: Map<string, string>,
+  cooldownHours: number,
+  nowMs: number
+): boolean {
+  const lastSentIso = recentLogs.get(dedupeKey);
+  if (!lastSentIso) return false;
+  const lastMs = Date.parse(lastSentIso);
+  if (!Number.isFinite(lastMs)) return false;
+  return nowMs - lastMs < cooldownHours * 3600 * 1000;
+}
+
+function extractRateForSnapshot(
+  divineSnap: NotifySnapshotPoint | null,
+  exaltedSnap: NotifySnapshotPoint | null,
+  chaosSnap: NotifySnapshotPoint | null
+): { exPerDiv: number | null; chaosPerDiv: number | null } {
+  let exPerDiv: number | null = null;
+  let chaosPerDiv: number | null = null;
+
+  if (divineSnap?.priceExalted && divineSnap.priceExalted > 0) {
+    exPerDiv = divineSnap.priceExalted;
+  } else if (exaltedSnap?.priceDivine && exaltedSnap.priceDivine > 0) {
+    exPerDiv = 1 / exaltedSnap.priceDivine;
+  }
+
+  if (divineSnap?.priceChaos && divineSnap.priceChaos > 0) {
+    chaosPerDiv = divineSnap.priceChaos;
+  } else if (chaosSnap?.priceDivine && chaosSnap.priceDivine > 0) {
+    chaosPerDiv = 1 / chaosSnap.priceDivine;
+  }
+
+  return { exPerDiv, chaosPerDiv };
+}
+
+export function extractMajorRates(items: NotifyItemState[]): MajorRateSnapshot {
+  const map = new Map(items.map((i) => [i.itemId, i]));
+  const div = map.get("currency:divine-orb");
+  const ex = map.get("currency:exalted-orb");
+  const ch = map.get("currency:chaos-orb");
+
+  const cur = extractRateForSnapshot(
+    div?.latest ?? null,
+    ex?.latest ?? null,
+    ch?.latest ?? null
+  );
+  const prev = extractRateForSnapshot(
+    div?.previous ?? null,
+    ex?.previous ?? null,
+    ch?.previous ?? null
+  );
+  const h24 = extractRateForSnapshot(
+    div?.snapshot24h ?? null,
+    ex?.snapshot24h ?? null,
+    ch?.snapshot24h ?? null
+  );
+
+  return {
+    exaltedPerDivine: cur.exPerDiv,
+    chaosPerDivine: cur.chaosPerDiv,
+    prevExaltedPerDivine: prev.exPerDiv,
+    prevChaosPerDivine: prev.chaosPerDiv,
+    exaltedChangePrevPercent: pctDiff(cur.exPerDiv, prev.exPerDiv),
+    chaosChangePrevPercent: pctDiff(cur.chaosPerDiv, prev.chaosPerDiv),
+    exaltedChange24hPercent: pctDiff(cur.exPerDiv, h24.exPerDiv),
+    chaosChange24hPercent: pctDiff(cur.chaosPerDiv, h24.chaosPerDiv),
+  };
+}
+
+export function evaluateHourlyAlerts(params: {
+  items: NotifyItemState[];
+  watchlist: WatchlistRuleInput[];
+  recentLogs: Map<string, string>;
+  now?: Date;
+  config?: Partial<NotifyConfig>;
+}): HourlyEvaluationResult {
+  const cfg: NotifyConfig = { ...DEFAULT_NOTIFY_CONFIG, ...params.config };
+  const nowMs = (params.now ?? new Date()).getTime();
+  const itemMap = new Map(params.items.map((i) => [i.itemId, i]));
+
+  const rates = extractMajorRates(params.items);
+  const rateAlerts: TriggeredRateAlert[] = [];
+  const dedupeEntries: HourlyEvaluationResult["dedupeEntries"] = [];
+
+  if (
+    rates.exaltedPerDivine !== null &&
+    rates.prevExaltedPerDivine !== null &&
+    rates.exaltedChangePrevPercent !== null &&
+    Math.abs(rates.exaltedChangePrevPercent) >= cfg.rateChangeThresholdPercent
+  ) {
+    const key = "rate:divine-exalted";
+    if (!isInCooldown(key, params.recentLogs, cfg.rateCooldownHours, nowMs)) {
+      rateAlerts.push({
+        dedupeKey: key,
+        pairLabel: "1 Divine → Exalted",
+        currentRate: rates.exaltedPerDivine,
+        previousRate: rates.prevExaltedPerDivine,
+        changePercent: rates.exaltedChangePrevPercent,
+        unit: "ex",
+      });
+      dedupeEntries.push({
+        dedupeKey: key,
+        kind: "rate",
+        summary: `Divine/Exalted ${formatPercent(rates.exaltedChangePrevPercent)}`,
+      });
+    }
+  }
+
+  if (
+    rates.chaosPerDivine !== null &&
+    rates.prevChaosPerDivine !== null &&
+    rates.chaosChangePrevPercent !== null &&
+    Math.abs(rates.chaosChangePrevPercent) >= cfg.rateChangeThresholdPercent
+  ) {
+    const key = "rate:divine-chaos";
+    if (!isInCooldown(key, params.recentLogs, cfg.rateCooldownHours, nowMs)) {
+      rateAlerts.push({
+        dedupeKey: key,
+        pairLabel: "1 Divine → Chaos",
+        currentRate: rates.chaosPerDivine,
+        previousRate: rates.prevChaosPerDivine,
+        changePercent: rates.chaosChangePrevPercent,
+        unit: "c",
+      });
+      dedupeEntries.push({
+        dedupeKey: key,
+        kind: "rate",
+        summary: `Divine/Chaos ${formatPercent(rates.chaosChangePrevPercent)}`,
+      });
+    }
+  }
+
+  const moverCandidates: TriggeredMoverAlert[] = [];
+  for (const item of params.items) {
+    if (item.latest.lowConfidence) continue;
+    const currentDiv = item.latest.priceDivine;
+    if (currentDiv === null || currentDiv < cfg.moverMinPriceDivine) continue;
+
+    const baselineSnap = item.snapshot24h ?? item.previous;
+    if (!baselineSnap || baselineSnap.priceDivine === null) continue;
+    const basisLabel: "24h" | "前回比" = item.snapshot24h ? "24h" : "前回比";
+
+    const change = pctDiff(currentDiv, baselineSnap.priceDivine);
+    if (change === null || Math.abs(change) < cfg.moverThresholdPercent) {
+      continue;
+    }
+
+    const direction: "up" | "down" = change >= 0 ? "up" : "down";
+    const key = `mover:${item.itemId}:${direction}`;
+    if (isInCooldown(key, params.recentLogs, cfg.alertCooldownHours, nowMs)) {
+      continue;
+    }
+
+    moverCandidates.push({
+      dedupeKey: key,
+      itemId: item.itemId,
+      displayName: formatItemDisplay(item),
+      currentDivine: currentDiv,
+      baselineDivine: baselineSnap.priceDivine,
+      changePercent: change,
+      basisLabel,
+      direction,
+    });
+  }
+
+  const gainers = moverCandidates
+    .filter((m) => m.direction === "up")
+    .sort((a, b) => b.changePercent - a.changePercent)
+    .slice(0, cfg.maxMoversPerSide);
+
+  const losers = moverCandidates
+    .filter((m) => m.direction === "down")
+    .sort((a, b) => a.changePercent - b.changePercent)
+    .slice(0, cfg.maxMoversPerSide);
+
+  for (const m of [...gainers, ...losers]) {
+    dedupeEntries.push({
+      dedupeKey: m.dedupeKey,
+      kind: "mover",
+      summary: `${m.displayName} ${formatPercent(m.changePercent)}`,
+    });
+  }
+
+  const watchAlerts: TriggeredWatchAlert[] = [];
+  for (const rule of params.watchlist) {
+    if (!rule.enabled) continue;
+    const item = itemMap.get(rule.itemId);
+    if (!item) continue;
+
+    const currentPrice = getPriceByAxis(item.latest, rule.axis);
+    if (currentPrice === null) continue;
+
+    const hit =
+      rule.direction === "below"
+        ? currentPrice <= rule.threshold
+        : currentPrice >= rule.threshold;
+    if (!hit) continue;
+
+    const key = `watch:${rule.id}`;
+    if (isInCooldown(key, params.recentLogs, cfg.alertCooldownHours, nowMs)) {
+      continue;
+    }
+
+    const displayName = formatItemDisplay(item);
+    watchAlerts.push({
+      dedupeKey: key,
+      ruleId: rule.id,
+      itemId: rule.itemId,
+      displayName,
+      axis: rule.axis,
+      direction: rule.direction,
+      threshold: rule.threshold,
+      currentPrice,
+      note: rule.note,
+    });
+    dedupeEntries.push({
+      dedupeKey: key,
+      kind: "watch",
+      summary: `${displayName} ${formatPrice(currentPrice)} ${AXIS_UNIT[rule.axis]}`,
+    });
+  }
+
+  return {
+    rates,
+    rateAlerts,
+    gainers,
+    losers,
+    watchAlerts,
+    dedupeEntries,
+  };
+}
+
+export function buildHourlyAlertPayload(params: {
+  leagueName: string;
+  evaluation: HourlyEvaluationResult;
+  now?: Date;
+}): DiscordWebhookPayload | null {
+  const { evaluation, leagueName } = params;
+  const timestamp = (params.now ?? new Date()).toISOString();
+  const embeds: DiscordEmbed[] = [];
+
+  if (evaluation.rateAlerts.length > 0) {
+    const lines = evaluation.rateAlerts.map(
+      (r) =>
+        `• **${r.pairLabel}**: ${formatPrice(r.previousRate)} → **${formatPrice(r.currentRate)} ${r.unit}** (${formatPercent(r.changePercent)})`
+    );
+    embeds.push({
+      title: `💱 主要レート急変アラート [${leagueName}]`,
+      description: lines.join("\n"),
+      color: COLOR_GOLD,
+      footer: { text: "PoE2 Toolkit • 前回取得比 ±3%以上" },
+      timestamp,
+    });
+  }
+
+  if (evaluation.gainers.length > 0 || evaluation.losers.length > 0) {
+    const fields: DiscordEmbedField[] = [];
+    if (evaluation.gainers.length > 0) {
+      fields.push({
+        name: "📈 急騰アイテム",
+        value: evaluation.gainers
+          .map(
+            (m) =>
+              `• **${m.displayName}**: ${formatPrice(m.currentDivine)} div (**${formatPercent(m.changePercent)}** / ${m.basisLabel})`
+          )
+          .join("\n")
+          .slice(0, 1024),
+      });
+    }
+    if (evaluation.losers.length > 0) {
+      fields.push({
+        name: "📉 急落アイテム",
+        value: evaluation.losers
+          .map(
+            (m) =>
+              `• **${m.displayName}**: ${formatPrice(m.currentDivine)} div (**${formatPercent(m.changePercent)}** / ${m.basisLabel})`
+          )
+          .join("\n")
+          .slice(0, 1024),
+      });
+    }
+
+    embeds.push({
+      title: `🚨 相場急変アラート [${leagueName}]`,
+      color: evaluation.gainers.length >= evaluation.losers.length ? COLOR_GREEN : COLOR_RED,
+      fields,
+      footer: { text: "PoE2 Toolkit • 取引量十分 & ±15%以上（12hクールダウン）" },
+      timestamp,
+    });
+  }
+
+  if (evaluation.watchAlerts.length > 0) {
+    const lines = evaluation.watchAlerts.map((w) => {
+      const cond =
+        w.direction === "below"
+          ? `${formatPrice(w.threshold)} ${AXIS_UNIT[w.axis]} 以下`
+          : `${formatPrice(w.threshold)} ${AXIS_UNIT[w.axis]} 以上`;
+      const memo = w.note ? ` — ${w.note}` : "";
+      return `• **${w.displayName}**: 現在 **${formatPrice(w.currentPrice)} ${AXIS_UNIT[w.axis]}**（条件: ${cond}）${memo}`;
+    });
+
+    embeds.push({
+      title: `🔔 ウォッチリスト価格到達 [${leagueName}]`,
+      description: lines.join("\n").slice(0, 4000),
+      color: COLOR_BLUE,
+      footer: { text: "PoE2 Toolkit • Watchlist Alert" },
+      timestamp,
+    });
+  }
+
+  if (embeds.length === 0) return null;
+
+  return {
+    username: "PoE2 Toolkit Bot",
+    embeds,
+  };
+}
+
+export function buildDigestPayload(params: {
+  leagueName: string;
+  items: NotifyItemState[];
+  topFarms: FarmDigestEntry[];
+  now?: Date;
+}): DiscordWebhookPayload {
+  const timestamp = (params.now ?? new Date()).toISOString();
+  const rates = extractMajorRates(params.items);
+
+  const exRateText =
+    rates.exaltedPerDivine !== null
+      ? `**${formatPrice(rates.exaltedPerDivine)} ex**${
+          rates.exaltedChange24hPercent !== null
+            ? ` (24h: ${formatPercent(rates.exaltedChange24hPercent)})`
+            : ""
+        }`
+      : "—";
+  const chaosRateText =
+    rates.chaosPerDivine !== null
+      ? `**${formatPrice(rates.chaosPerDivine)} c**${
+          rates.chaosChange24hPercent !== null
+            ? ` (24h: ${formatPercent(rates.chaosChange24hPercent)})`
+            : ""
+        }`
+      : "—";
+
+  const rankedItems = params.items
+    .filter(
+      (i) =>
+        !i.latest.lowConfidence &&
+        i.latest.priceDivine !== null &&
+        i.latest.priceDivine >= 0.05
+    )
+    .map((i) => {
+      const db24h =
+        i.snapshot24h?.priceDivine && i.latest.priceDivine
+          ? pctDiff(i.latest.priceDivine, i.snapshot24h.priceDivine)
+          : null;
+      const change = db24h ?? i.sparklineChange7d;
+      const basis = db24h !== null ? "24h" : "7d";
+      return { item: i, change, basis };
+    })
+    .filter((entry): entry is { item: NotifyItemState; change: number; basis: string } =>
+      entry.change !== null && Number.isFinite(entry.change)
+    );
+
+  const topGainers = [...rankedItems]
+    .filter((r) => r.change > 0)
+    .sort((a, b) => b.change - a.change)
+    .slice(0, 5);
+
+  const topLosers = [...rankedItems]
+    .filter((r) => r.change < 0)
+    .sort((a, b) => a.change - b.change)
+    .slice(0, 5);
+
+  const fields: DiscordEmbedField[] = [
+    {
+      name: "💰 主要カレンシーレート（1 Divine あたり）",
+      value: `• Exalted Orb: ${exRateText}\n• Chaos Orb: ${chaosRateText}`,
+    },
+    {
+      name: "📈 値上がり TOP5",
+      value:
+        topGainers.length > 0
+          ? topGainers
+              .map(
+                (r, idx) =>
+                  `${idx + 1}. **${formatItemDisplay(r.item)}** — ${formatPrice(r.item.latest.priceDivine)} div (**${formatPercent(r.change)}** / ${r.basis})`
+              )
+              .join("\n")
+              .slice(0, 1024)
+          : "該当データなし",
+    },
+    {
+      name: "📉 値下がり TOP5",
+      value:
+        topLosers.length > 0
+          ? topLosers
+              .map(
+                (r, idx) =>
+                  `${idx + 1}. **${formatItemDisplay(r.item)}** — ${formatPrice(r.item.latest.priceDivine)} div (**${formatPercent(r.change)}** / ${r.basis})`
+              )
+              .join("\n")
+              .slice(0, 1024)
+          : "該当データなし",
+    },
+  ];
+
+  if (params.topFarms.length > 0) {
+    fields.push({
+      name: "🌾 最新相場ベース おいしいファーム時給 TOP3",
+      value: params.topFarms
+        .slice(0, 3)
+        .map((f, idx) => {
+          const roi = f.roiPercent !== null ? `ROI ${formatPercent(f.roiPercent)}` : "ROI —";
+          const lowTag = f.lowSample ? " (サンプル少)" : "";
+          return `${idx + 1}. **${f.name}** — **${formatPrice(f.profitPerHourDivine)} div/h** (${roi} / ${f.totalRuns}周${lowTag})`;
+        })
+        .join("\n")
+        .slice(0, 1024),
+    });
+  }
+
+  return {
+    username: "PoE2 Toolkit Bot",
+    embeds: [
+      {
+        title: `📊 PoE2 定時相場＆ファームダイジェスト [${params.leagueName}]`,
+        color: COLOR_GOLD,
+        fields,
+        footer: { text: "PoE2 Toolkit • 1日2回 総合ダイジェスト (JST 08:00 / 20:00)" },
+        timestamp,
+      },
+    ],
+  };
+}
+
+export function buildTestWebhookPayload(leagueName: string): DiscordWebhookPayload {
+  return {
+    username: "PoE2 Toolkit Bot",
+    embeds: [
+      {
+        title: "✅ Discord Webhook 接続テスト成功",
+        description: `**PoE2 Toolkit** からの通知設定が完了しました。\n対象リーグ: **${leagueName}**\n\n• 毎時チェック：急騰/急落 (±15%)・主要レート急変 (±3%)・ウォッチリスト到達時のみ通知\n• 定期ダイジェスト：毎日 JST 08:00 / 20:00 に相場TOP5＆ファーム時給TOP3を通知`,
+        color: COLOR_GREEN,
+        footer: { text: "PoE2 Toolkit" },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+export function getJstDigestSlot(
+  now: Date,
+  digestHoursJst: number[] = DEFAULT_NOTIFY_CONFIG.digestHoursJst
+): { isDigestHour: boolean; slotKey: string; jstHour: number } {
+  const jst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
+  const y = jst.getUTCFullYear();
+  const m = String(jst.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(jst.getUTCDate()).padStart(2, "0");
+  const h = jst.getUTCHours();
+  const hh = String(h).padStart(2, "0");
+  return {
+    isDigestHour: digestHoursJst.includes(h),
+    slotKey: `digest:${y}-${m}-${d}:${hh}`,
+    jstHour: h,
+  };
+}
+
+export async function sendDiscordWebhook(
+  webhookUrl: string,
+  payload: DiscordWebhookPayload
+): Promise<void> {
+  const trimmed = webhookUrl.trim();
+  if (!trimmed) {
+    throw new Error("DISCORD_WEBHOOK_URL が設定されていません");
+  }
+
+  const res = await fetch(trimmed, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Discord Webhook failed: HTTP ${res.status} ${text}`);
+  }
+}

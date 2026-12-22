@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PoE2 Toolkit Windows版 はじめにお読みください</title>
+  <style>
+    :root {
+      --bg: #0f1219;
+      --card: #171c26;
+      --border: #2a3244;
+      --text: #e6ebf5;
+      --muted: #9aa6be;
+      --accent: #d4a853;
+      --green: #4ade80;
+      --warn: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 16px 60px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Yu Gothic UI", "Meiryo", system-ui, -apple-system, sans-serif;
+      line-height: 1.7;
+    }
+    .wrap { max-width: 880px; margin: 0 auto; }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 18px;
+      margin-bottom: 24px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.75rem; color: var(--accent); }
+    .sub { margin: 0; color: var(--muted); font-size: 0.95rem; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px 22px;
+      margin-bottom: 18px;
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 1.2rem;
+      border-left: 4px solid var(--accent);
+      padding-left: 10px;
+    }
+    h3 { margin: 16px 0 6px; font-size: 1rem; color: var(--accent); }
+    ol, ul { margin: 8px 0; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    code {
+      background: #0b0e14;
+      border: 1px solid var(--border);
+      padding: 2px 7px;
+      border-radius: 5px;
+      color: var(--accent);
+      font-family: Consolas, monospace;
+      font-size: 0.92em;
+    }
+    a { color: #7cc4ff; }
+    .note {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: rgba(251, 191, 36, 0.08);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      font-size: 0.9rem;
+    }
+    .ok {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: rgba(74, 222, 128, 0.08);
+      border: 1px solid rgba(74, 222, 128, 0.35);
+      font-size: 0.9rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-size: 0.92rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .tag {
+      display: inline-block;
+      font-size: 0.75rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--accent);
+      margin-right: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>PoE2 Toolkit（Windows版）はじめにお読みください</h1>
+      <p class="sub">コマンド入力不要・ダブルクリックだけで使える PoE2 相場・ファーム比較・ビルド計算機＆Discord通知ツール</p>
+    </header>
+
+    <section>
+      <h2>ファイル一覧（どれを押せばいい？）</h2>
+      <table>
+        <thead>
+          <tr><th>ファイル名</th><th>対象</th><th>役割・いつ使う？</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>1_SETUP.bat</code></td>
+            <td><span class="tag">全員</span></td>
+            <td><strong>初回セットアップ：最初の1回だけ</strong>実行します（3〜5分かかります）。</td>
+          </tr>
+          <tr>
+            <td><code>2_START_TOOL.bat</code></td>
+            <td><span class="tag">全員</span></td>
+            <td><strong>ツール起動：普段使うとき</strong>はこれだけ。自動でブラウザが開きます。</td>
+          </tr>
+          <tr>
+            <td><code>3_UPDATE_PRICES.bat</code></td>
+            <td><span class="tag">全員</span></td>
+            <td><strong>相場を手動更新：</strong>最新相場を取り込みたいときに実行します（20〜30秒）。</td>
+          </tr>
+          <tr>
+            <td><code>4_DISCORD_SETUP.bat</code></td>
+            <td><span class="tag">代表者のみ</span></td>
+            <td><strong>Discord通知設定：</strong>ウェブフックURLを登録・テスト送信します（初回のみ）。</td>
+          </tr>
+          <tr>
+            <td><code>5_DISCORD_AUTO_NOTIFY.bat</code></td>
+            <td><span class="tag">代表者のみ</span></td>
+            <td><strong>Discord自動通知：</strong>1時間おきの相場監視＆1日2回ダイジェストを常駐実行します。</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>1. 初回準備（全員・最初の1回だけ）</h2>
+      <ol>
+        <li>
+          <strong>Node.js 22 LTS をインストールする</strong><br />
+          下の公式ページから <strong>v22.x（LTS）</strong> の Windows インストーラ（<code>.msi</code>）をダウンロードして実行します。<br />
+          URL：<a href="https://nodejs.org/ja/download" target="_blank" rel="noopener">https://nodejs.org/ja/download</a><br />
+          画面は基本的にすべて <strong>Next → Install → Finish</strong> のままで大丈夫です。
+          <div class="note">
+            <strong>重要：</strong>「22 (LTS)」以外の最新版（23/24など）を入れると初期セットアップでエラーになる場合があります。必ず <strong>22 LTS</strong> を選んでください。インストール後、念のため一度だけPCを再起動すると確実です。
+          </div>
+        </li>
+        <li>
+          <strong>ZIPファイルを「すべて展開」する</strong><br />
+          配布された <code>poe2-toolkit-win.zip</code> を右クリック → <strong>「すべて展開」</strong> を押し、分かりやすい場所（例：<code>C:\poe2-toolkit</code> やデスクトップ）に解凍します。<br />
+          ※ ZIPを開いたまま中のファイルをダブルクリックすると動きません。必ず展開したフォルダを開いてください。
+        </li>
+        <li>
+          <strong><code>1_SETUP.bat</code> をダブルクリックする</strong><br />
+          黒い画面が開いて自動で準備が進みます（3〜5分ほどかかります）。最後に「セットアップが完了しました！」と出たら何かキーを押して閉じてください。
+          <div class="note">
+            <strong>青い警告画面（WindowsによってPCが保護されました）が出た場合：</strong><br />
+            左側の <strong>「詳細情報」</strong> をクリックすると、右下に <strong>「実行」</strong> ボタンが出るので押してください。
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>2. 普段の使い方（全員）</h2>
+      <ol>
+        <li><code>2_START_TOOL.bat</code> をダブルクリックします。</li>
+        <li>数秒待つと自動でブラウザが開き、<code>http://localhost:3000</code> にツールが表示されます。</li>
+        <li>使い終わったら、開いている<strong>黒いウィンドウの右上「×」を押して終了</strong>します。</li>
+      </ol>
+      <div class="ok">
+        ツール内の画面右上から <strong>「日本語 / EN」</strong> をいつでも切り替えられます。詳しい操作方法は画面上部の <strong>「使い方ガイド」</strong> タブをご覧ください。
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Discord 自動通知の常駐手順（代表者1名のみ）</h2>
+      <p>Discord への定期通知は、代表者1名のPCで専用スクリプトを常駐起動しておくことで行います。</p>
+
+      <h3>ステップA：Discord でウェブフックURLを発行する</h3>
+      <ol>
+        <li>通知を流したい <strong>通常のテキストチャンネル</strong>（<code>#</code> マークのチャンネル）の歯車アイコン（チャンネルの編集）を開きます。<br />※ フォーラムチャンネルではなく通常のテキストチャンネルを使用してください。</li>
+        <li>左メニューの <strong>「連携サービス」 → 「ウェブフック」 → 「新しいウェブフック」</strong> をクリックします。</li>
+        <li>名前を分かりやすく変更（例：<code>PoE2相場通知</code>）し、<strong>「ウェブフックURLをコピー」</strong> を押します。</li>
+      </ol>
+
+      <h3>ステップB：ツールにURLを登録する</h3>
+      <ol>
+        <li><code>4_DISCORD_SETUP.bat</code> をダブルクリックします。</li>
+        <li><code>Webhook URL &gt;</code> と出たら、黒い画面の中で<strong>右クリック</strong>（貼り付け）して <strong>Enter</strong> を押します。</li>
+        <li>Discord に緑色の <strong>「Discord Webhook 接続テスト成功」</strong> メッセージが届けば設定完了です。</li>
+      </ol>
+
+      <h3>ステップC：自動通知を常駐起動する</h3>
+      <ol>
+        <li><code>5_DISCORD_AUTO_NOTIFY.bat</code> をダブルクリックします。</li>
+        <li>起動直後に1回目の相場取得とチェックが走り、以降は <strong>1時間おき</strong> に自動で動き続けます。</li>
+        <li>この黒い画面は<strong>閉じずに「最小化（—）」</strong>しておいてください。</li>
+      </ol>
+
+      <h3>通知が飛ぶタイミング</h3>
+      <ul>
+        <li><strong>毎時チェック（条件一致時のみ）：</strong>主要レート（Divine/Exalted/Chaos）が前回比 ±3%以上動いた時、取引量十分なアイテムが ±15%以上急騰・急落した時、ウォッチリストの目標価格に達した時。</li>
+        <li><strong>1日2回 総合ダイジェスト（毎日 08:00 / 20:00 JST）：</strong>主要レート、値上がり/値下がり TOP5、最新相場ベースのおいしいファーム時給 TOP3。</li>
+        <li><strong>ウォッチリストの追加・削除：</strong><code>2_START_TOOL.bat</code> でブラウザを開き、上部メニューの <strong>「通知設定」</strong> 画面からいつでも登録・ON/OFFできます。</li>
+      </ul>
+
+      <h3>ステップD：通知が止まらないための Windows 設定</h3>
+      <ol>
+        <li><strong>スリープをオフにする：</strong>Windows の「設定」→「システム」→「電源（または電源とバッテリー）」→「画面とスリープ」を開き、<strong>「スリープ」を「なし」</strong>にします（「画面の電源を切る」は節電のため数分〜数十分のままで問題ありません）。</li>
+        <li><strong>（任意）PC再起動時に自動で起動させる：</strong><br />
+          キーボードで <code>Windowsキー + R</code> を押し、<code>shell:startup</code> と入力して Enter を押します。開いたフォルダの中に <code>5_DISCORD_AUTO_NOTIFY.bat</code> の<strong>ショートカット</strong>を入れておくと、PC起動時に自動で通知が再開されます。
+        </li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>4. よくある質問・トラブル対処</h2>
+      <ul>
+        <li>
+          <strong>「2_START_TOOL.bat」で開いたブラウザに「このサイトにアクセスできません」と出た</strong><br />
+          ブラウザが開くのが少し早かっただけです。<strong>5秒ほど待ってからキーボードの <code>F5</code> キー（再読み込み）</strong>を押してください。
+        </li>
+        <li>
+          <strong>相場データを最新にしたい</strong><br />
+          ツールを使ったままでも構わないので、<code>3_UPDATE_PRICES.bat</code> をダブルクリックしてください。完了後にブラウザを <code>F5</code> 更新すると最新価格になります。（代表者PCは <code>5_DISCORD_AUTO_NOTIFY.bat</code> が1時間おきに自動更新するので不要です）
+        </li>
+        <li>
+          <strong>新しいバージョンのZIPが配られたとき（データを消さずに更新する方法）</strong><br />
+          今のフォルダの中にある <strong><code>data</code> フォルダ</strong>（ビルドやファーム記録・ウォッチリスト）と <strong><code>.env</code> ファイル</strong>（Discord設定）を消さないように残したまま、新しいZIPの中身を上書きコピーし、最後に <code>1_SETUP.bat</code> をもう一度実行してください。
+        </li>
+      </ul>
+    </section>
+  </div>
+</body>
+</html>

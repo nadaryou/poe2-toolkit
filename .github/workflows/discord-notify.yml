@@ -1,0 +1,79 @@
+name: PoE2 Discord Notify
+
+on:
+  schedule:
+    # 毎時05分に実行（00分の混雑を避けつつ JST 08:xx / 20:xx のダイジェスト枠に収める）
+    - cron: "5 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "実行モード (auto=通常毎時チェック / test=接続テスト / digest=ダイジェスト即時送信)"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - test
+          - digest
+
+concurrency:
+  group: poe2-discord-notify
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Restore SQLite database state
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/poe2.db
+            data/poe2.db-wal
+            data/poe2.db-shm
+          key: poe2-db-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            poe2-db-
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Ensure database schema and initial farm presets
+        run: |
+          mkdir -p data
+          NEW_DB=0
+          if [ ! -f data/poe2.db ]; then
+            NEW_DB=1
+          fi
+          npx drizzle-kit push --force
+          if [ "$NEW_DB" -eq 1 ]; then
+            npm run seed:farms
+          fi
+
+      - name: Fetch prices and send Discord notifications
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          POE2_DEFAULT_LEAGUE: ${{ vars.POE2_DEFAULT_LEAGUE || 'Conquerors of Wraeclast' }}
+        run: |
+          MODE="${{ inputs.mode || 'auto' }}"
+          if [ "$MODE" = "test" ]; then
+            npm run fetch:prices
+            npm run backfill:ja
+            npm run notify:test
+          elif [ "$MODE" = "digest" ]; then
+            npm run fetch:prices
+            npm run backfill:ja
+            npm run notify:digest
+          else
+            npx tsx scripts/discord-daemon.ts --once
+          fi

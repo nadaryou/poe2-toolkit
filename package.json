@@ -1,0 +1,60 @@
+{
+  "name": "poe2-toolkit",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "db:push": "drizzle-kit push",
+    "db:studio": "drizzle-kit studio",
+    "test": "vitest run",
+    "fetch:prices": "tsx scripts/fetch-prices.ts --source=poe-ninja",
+    "fetch:mock": "tsx scripts/fetch-prices.ts --source=mock",
+    "seed:farms": "tsx scripts/seed-farms.ts",
+    "seed:builds": "tsx scripts/seed-builds.ts",
+    "schedule:install": "tsx scripts/manage-schedule.ts install",
+    "schedule:uninstall": "tsx scripts/manage-schedule.ts uninstall",
+    "schedule:status": "tsx scripts/manage-schedule.ts status",
+    "backfill:ja": "tsx scripts/backfill-item-ja.ts",
+    "notify:test": "tsx scripts/notify-discord.ts --mode=test",
+    "notify:hourly": "tsx scripts/notify-discord.ts --mode=hourly",
+    "notify:digest": "tsx scripts/notify-discord.ts --mode=digest",
+    "notify:daemon": "tsx scripts/discord-daemon.ts",
+    "setup:win": "node scripts/win-setup.mjs",
+    "setup:discord": "tsx scripts/setup-discord-webhook.ts",
+    "package:win": "tsx scripts/package-win.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "drizzle-kit": "^0.31.11",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.2.0": true,
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true
+  }
+}
