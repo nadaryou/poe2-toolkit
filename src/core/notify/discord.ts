@@ -63,6 +63,33 @@ export interface FarmDigestEntry {
   lowSample: boolean;
 }
 
+export interface MetaBuildDigestEntry {
+  name: string;
+  percentage: number;
+  trend: number;
+  deltaPercentPoints: number | null;
+  basisLabel: "24h" | "前回比" | null;
+}
+
+export interface MetaBuildDigestSummary {
+  totalBuilds: number;
+  fetchedAt: string;
+  rising: MetaBuildDigestEntry[];
+  topClasses: MetaBuildDigestEntry[];
+}
+
+export interface EvDigestEntry {
+  id: string;
+  name: string;
+  kind: "conversion" | "boss";
+  estimated: boolean;
+  costDivine: number;
+  expectedValueDivine: number;
+  profitDivine: number;
+  marginPercent: number | null;
+  lowConfidence: boolean;
+}
+
 export interface NotifyConfig {
   rateChangeThresholdPercent: number;
   moverThresholdPercent: number;
@@ -71,6 +98,8 @@ export interface NotifyConfig {
   equipmentMinPriceDivine: number;
   equipmentMinDeltaDivine: number;
   equipmentMinListingCount: number;
+  evAlertMinMarginPercent: number;
+  evAlertMinProfitDivine: number;
   rateCooldownHours: number;
   alertCooldownHours: number;
   digestHoursJst: number[];
@@ -86,6 +115,8 @@ export const DEFAULT_NOTIFY_CONFIG: NotifyConfig = {
   equipmentMinPriceDivine: 1.0,
   equipmentMinDeltaDivine: 0.2,
   equipmentMinListingCount: 10,
+  evAlertMinMarginPercent: 10,
+  evAlertMinProfitDivine: 0.3,
   rateCooldownHours: 3,
   alertCooldownHours: 12,
   digestHoursJst: [8, 20],
@@ -149,7 +180,8 @@ export interface HourlyEvaluationResult {
   equipmentGainers?: TriggeredMoverAlert[];
   equipmentLosers?: TriggeredMoverAlert[];
   watchAlerts: TriggeredWatchAlert[];
-  dedupeEntries: Array<{ dedupeKey: string; kind: "rate" | "mover" | "watch"; summary: string }>;
+  evAlerts?: EvDigestEntry[];
+  dedupeEntries: Array<{ dedupeKey: string; kind: "rate" | "mover" | "watch" | "ev"; summary: string }>;
 }
 
 const AXIS_UNIT: Record<CurrencyAxis, string> = {
@@ -162,6 +194,7 @@ const COLOR_GOLD = 0xd4a853;
 const COLOR_GREEN = 0x4ade80;
 const COLOR_RED = 0xf87171;
 const COLOR_BLUE = 0x60a5fa;
+const COLOR_PURPLE = 0xa78bfa;
 
 function pctDiff(current: number | null, base: number | null): number | null {
   if (
@@ -262,6 +295,8 @@ export function evaluateHourlyAlerts(params: {
   items: NotifyItemState[];
   watchlist: WatchlistRuleInput[];
   recentLogs: Map<string, string>;
+  evEntries?: EvDigestEntry[];
+  metaTrend?: MetaBuildDigestSummary | null;
   now?: Date;
   config?: Partial<NotifyConfig>;
 }): HourlyEvaluationResult {
@@ -465,6 +500,26 @@ export function evaluateHourlyAlerts(params: {
     });
   }
 
+  // 毎時EV通知は確定変換（conversion）かつ流動性十分のみ対象（仮率のボスEVはダイジェスト限定）
+  const evAlerts: EvDigestEntry[] = [];
+  for (const ev of params.evEntries ?? []) {
+    if (ev.kind !== "conversion" || ev.estimated || ev.lowConfidence) continue;
+    if (ev.profitDivine < cfg.evAlertMinProfitDivine) continue;
+    if ((ev.marginPercent ?? 0) < cfg.evAlertMinMarginPercent) continue;
+
+    const key = `ev:${ev.id}`;
+    if (isInCooldown(key, params.recentLogs, cfg.alertCooldownHours, nowMs)) {
+      continue;
+    }
+
+    evAlerts.push(ev);
+    dedupeEntries.push({
+      dedupeKey: key,
+      kind: "ev",
+      summary: `${ev.name} ${formatSignedDivineDelta(ev.profitDivine)}`,
+    });
+  }
+
   return {
     rates,
     rateAlerts,
@@ -473,6 +528,7 @@ export function evaluateHourlyAlerts(params: {
     equipmentGainers,
     equipmentLosers,
     watchAlerts,
+    evAlerts,
     dedupeEntries,
   };
 }
@@ -487,6 +543,7 @@ export function buildHourlyAlertPayload(params: {
   const embeds: DiscordEmbed[] = [];
   const equipGainers = evaluation.equipmentGainers ?? [];
   const equipLosers = evaluation.equipmentLosers ?? [];
+  const evAlerts = evaluation.evAlerts ?? [];
 
   if (evaluation.rateAlerts.length > 0) {
     const lines = evaluation.rateAlerts.map(
@@ -577,6 +634,20 @@ export function buildHourlyAlertPayload(params: {
     });
   }
 
+  if (evAlerts.length > 0) {
+    const lines = evAlerts.map((e) => {
+      const margin = e.marginPercent !== null ? formatPercent(e.marginPercent) : "—";
+      return `• **${e.name}**: 原価 ${formatPrice(e.costDivine)} → 売値 ${formatPrice(e.expectedValueDivine)} div (**${formatSignedDivineDelta(e.profitDivine)}** / ${margin})`;
+    });
+    embeds.push({
+      title: `⚖️ 変換差益チャンス [${leagueName}]`,
+      description: lines.join("\n").slice(0, 4000),
+      color: COLOR_PURPLE,
+      footer: { text: "PoE2 Toolkit • 利益+0.3 div以上 & 利益率+10%以上（12hクールダウン）" },
+      timestamp,
+    });
+  }
+
   if (evaluation.watchAlerts.length > 0) {
     const lines = evaluation.watchAlerts.map((w) => {
       const cond =
@@ -608,6 +679,7 @@ export function buildDigestPayload(params: {
   leagueName: string;
   items: NotifyItemState[];
   topFarms: FarmDigestEntry[];
+  evEntries?: EvDigestEntry[];
   now?: Date;
   config?: Partial<NotifyConfig>;
 }): DiscordWebhookPayload {
@@ -776,6 +848,64 @@ export function buildDigestPayload(params: {
     },
   ];
 
+  if (params.evEntries && params.evEntries.length > 0) {
+    const convLines = params.evEntries
+      .filter((e) => e.kind === "conversion")
+      .slice(0, 3)
+      .map((e) => {
+        const margin = e.marginPercent !== null ? formatPercent(e.marginPercent) : "—";
+        const lowTag = e.lowConfidence ? " (低流動)" : "";
+        return `• **${e.name}**: 原価 ${formatPrice(e.costDivine)} → ${formatPrice(e.expectedValueDivine)} div (**${formatSignedDivineDelta(e.profitDivine)}** / ${margin})${lowTag}`;
+      });
+
+    const bossLines = params.evEntries
+      .filter((e) => e.kind === "boss")
+      .slice(0, 3)
+      .map((e) => {
+        const margin = e.marginPercent !== null ? formatPercent(e.marginPercent) : "—";
+        const estTag = e.estimated ? " ※仮率" : "";
+        const lowTag = e.lowConfidence ? " (低流動)" : "";
+        return `• **${e.name}**: 入場 ${formatPrice(e.costDivine)} → EV ${formatPrice(e.expectedValueDivine)} div (**${formatSignedDivineDelta(e.profitDivine)}** / ${margin}${estTag})${lowTag}`;
+      });
+
+    const combined = [...convLines, ...bossLines];
+    if (combined.length > 0) {
+      fields.push({
+        name: "⚖️ ボス期待値＆変換チャンス",
+        value: combined.join("\n").slice(0, 1024),
+      });
+    }
+  }
+
+  if (
+    params.metaTrend &&
+    (params.metaTrend.rising.length > 0 || params.metaTrend.topClasses.length > 0)
+  ) {
+    const fmtMeta = (e: MetaBuildDigestEntry): string => {
+      if (e.deltaPercentPoints !== null && e.basisLabel) {
+        const sign = e.deltaPercentPoints >= 0 ? "+" : "";
+        return `**${e.name}** ${e.percentage.toFixed(1)}% (${sign}${e.deltaPercentPoints.toFixed(2)}pt / ${e.basisLabel})`;
+      }
+      const arrow = e.trend > 0 ? "↑" : e.trend < 0 ? "↓" : "→";
+      return `**${e.name}** ${e.percentage.toFixed(1)}% (${arrow})`;
+    };
+    const lines: string[] = [];
+    if (params.metaTrend.rising.length > 0) {
+      lines.push(`• 上昇中: ${params.metaTrend.rising.map(fmtMeta).join(" / ")}`);
+    }
+    if (params.metaTrend.topClasses.length > 0) {
+      lines.push(`• シェア上位: ${params.metaTrend.topClasses.map(fmtMeta).join(" / ")}`);
+    }
+    const countLabel =
+      params.metaTrend.totalBuilds > 0
+        ? `（${params.metaTrend.totalBuilds.toLocaleString("en-US")}キャラ集計）`
+        : "";
+    fields.push({
+      name: `🔮 メタビルド採用トレンド${countLabel}`,
+      value: lines.join("\n").slice(0, 1024),
+    });
+  }
+
   if (params.topFarms.length > 0) {
     fields.push({
       name: "🌾 最新相場ベース おいしいファーム時給 TOP3",
@@ -811,7 +941,7 @@ export function buildTestWebhookPayload(leagueName: string): DiscordWebhookPaylo
     embeds: [
       {
         title: "✅ Discord Webhook 接続テスト成功",
-        description: `**PoE2 Toolkit** からの通知設定が完了しました。\n対象リーグ: **${leagueName}**\n\n• 毎時チェック：消耗品急変 (±15%)・装備高額品急変 (1 div以上 / ±15% & ±0.2 div以上)・主要レート急変 (±3%)・ウォッチリスト到達時のみ通知\n• 定期ダイジェスト：毎日 JST 08:00 / 20:00 に消耗品TOP5・装備TOP3・ファーム時給TOP3を通知`,
+        description: `**PoE2 Toolkit** からの通知設定が完了しました。\n対象リーグ: **${leagueName}**\n\n• 毎時チェック：消耗品急変 (±15%)・装備高額品急変 (1 div以上 / ±15% & ±0.2 div以上)・変換差益 (+0.3 div & +10%以上)・主要レート急変 (±3%)・ウォッチリスト到達時のみ通知\n• 定期ダイジェスト：毎日 JST 08:00 / 20:00 に消耗品TOP5・装備TOP3・ボスEV＆変換・ファーム時給TOP3を通知`,
         color: COLOR_GREEN,
         footer: { text: "PoE2 Toolkit" },
         timestamp: new Date().toISOString(),

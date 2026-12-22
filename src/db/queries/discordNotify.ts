@@ -1,5 +1,12 @@
-import { desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
+import { evaluateEvRecipes } from "../../core/ev/calculator";
+import { DEFAULT_EV_RECIPES } from "../../core/ev/recipes";
 import { lookupItemNameJa } from "../../core/i18n/itemNamesJa";
+import {
+  buildMetaTrendSummary,
+  fetchLeagueMetaBuildSnapshots,
+  type MetaBuildSnapshotPoint,
+} from "../../core/meta/tracker";
 import {
   buildDigestPayload,
   buildHourlyAlertPayload,
@@ -9,6 +16,7 @@ import {
   getJstDigestSlot,
   sendDiscordWebhook,
   type FarmDigestEntry,
+  type MetaBuildDigestSummary,
   type NotifyConfig,
   type NotifyItemState,
   type NotifySnapshotPoint,
@@ -21,6 +29,7 @@ import {
   discordWatchlist,
   items,
   leagues,
+  metaBuildSnapshots,
   priceSnapshots,
 } from "../schema";
 import { getFarmRankingData } from "./farms";
@@ -69,6 +78,14 @@ export function parseNotifyConfigFromEnv(): NotifyConfig {
     equipmentMinListingCount: num(
       "DISCORD_EQUIP_MIN_LISTING",
       DEFAULT_NOTIFY_CONFIG.equipmentMinListingCount
+    ),
+    evAlertMinMarginPercent: num(
+      "DISCORD_EV_MIN_MARGIN_PCT",
+      DEFAULT_NOTIFY_CONFIG.evAlertMinMarginPercent
+    ),
+    evAlertMinProfitDivine: num(
+      "DISCORD_EV_MIN_PROFIT_DIV",
+      DEFAULT_NOTIFY_CONFIG.evAlertMinProfitDivine
     ),
     rateCooldownHours: num(
       "DISCORD_RATE_COOLDOWN_HOURS",
@@ -299,6 +316,83 @@ export function loadTopFarmsForDigest(leagueId: string): FarmDigestEntry[] {
     .slice(0, 3);
 }
 
+export async function loadMetaBuildTrendForDigest(
+  leagueId: string,
+  leagueName: string,
+  now: Date,
+  dryRun: boolean
+): Promise<MetaBuildDigestSummary | null> {
+  const MIN_FETCH_INTERVAL_MS = 6 * 3600 * 1000;
+
+  let existingRows: MetaBuildSnapshotPoint[] = [];
+  try {
+    existingRows = db
+      .select({
+        entityName: metaBuildSnapshots.entityName,
+        percentage: metaBuildSnapshots.percentage,
+        trend: metaBuildSnapshots.trend,
+        totalBuilds: metaBuildSnapshots.totalBuilds,
+        fetchedAt: metaBuildSnapshots.fetchedAt,
+      })
+      .from(metaBuildSnapshots)
+      .where(
+        and(
+          eq(metaBuildSnapshots.leagueId, leagueId),
+          eq(metaBuildSnapshots.entityType, "class")
+        )
+      )
+      .orderBy(desc(metaBuildSnapshots.fetchedAt), desc(metaBuildSnapshots.id))
+      .limit(500)
+      .all();
+  } catch (error) {
+    console.warn(
+      "[meta-builds] DB read skipped:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+
+  const latestMs =
+    existingRows.length > 0 ? Date.parse(existingRows[0].fetchedAt) : Number.NaN;
+  const isStale =
+    !Number.isFinite(latestMs) || now.getTime() - latestMs >= MIN_FETCH_INTERVAL_MS;
+
+  let freshRows: MetaBuildSnapshotPoint[] = [];
+  if (isStale) {
+    try {
+      freshRows = await fetchLeagueMetaBuildSnapshots(
+        leagueName,
+        undefined,
+        now.toISOString()
+      );
+      if (freshRows.length > 0 && !dryRun) {
+        db.transaction((tx) => {
+          for (const row of freshRows) {
+            tx.insert(metaBuildSnapshots)
+              .values({
+                leagueId,
+                entityType: "class",
+                entityName: row.entityName,
+                percentage: row.percentage,
+                trend: row.trend,
+                totalBuilds: row.totalBuilds,
+                fetchedAt: row.fetchedAt,
+              })
+              .run();
+          }
+        });
+      }
+    } catch (error) {
+      console.warn(
+        "[meta-builds] fetch failed (fallback to cached DB):",
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  }
+
+  const merged = freshRows.length > 0 ? [...freshRows, ...existingRows] : existingRows;
+  return buildMetaTrendSummary(merged);
+}
+
 export async function runDiscordNotification(options: {
   mode: "hourly" | "digest" | "test" | "auto";
   league?: string;
@@ -341,6 +435,14 @@ export async function runDiscordNotification(options: {
 
   const itemStates = loadNotifyItemStates(league.id);
   const recentLogs = loadRecentNotificationMap();
+  const evEntries = evaluateEvRecipes(
+    itemStates.map((i) => ({
+      itemId: i.itemId,
+      priceDivine: i.latest.priceDivine,
+      lowConfidence: i.latest.lowConfidence,
+    })),
+    DEFAULT_EV_RECIPES
+  );
 
   if (options.mode === "hourly" || options.mode === "auto") {
     const watchlist = loadWatchlistRules();
@@ -348,6 +450,7 @@ export async function runDiscordNotification(options: {
       items: itemStates,
       watchlist,
       recentLogs,
+      evEntries,
       now,
       config,
     });
@@ -368,7 +471,7 @@ export async function runDiscordNotification(options: {
       recordNotificationLogs(evaluation.dedupeEntries, nowIso);
       sentCount++;
       details.push(
-        `毎時アラートを送信しました (rates=${evaluation.rateAlerts.length}, up=${evaluation.gainers.length}, down=${evaluation.losers.length}, equipUp=${evaluation.equipmentGainers?.length ?? 0}, equipDown=${evaluation.equipmentLosers?.length ?? 0}, watch=${evaluation.watchAlerts.length})`
+        `毎時アラートを送信しました (rates=${evaluation.rateAlerts.length}, up=${evaluation.gainers.length}, down=${evaluation.losers.length}, equipUp=${evaluation.equipmentGainers?.length ?? 0}, equipDown=${evaluation.equipmentLosers?.length ?? 0}, ev=${evaluation.evAlerts?.length ?? 0}, watch=${evaluation.watchAlerts.length})`
       );
     }
   }
@@ -381,10 +484,18 @@ export async function runDiscordNotification(options: {
 
     if (shouldSendDigest) {
       const topFarms = loadTopFarmsForDigest(league.id);
+      const metaTrend = await loadMetaBuildTrendForDigest(
+        league.id,
+        league.name,
+        now,
+        dryRun
+      );
       const payload = buildDigestPayload({
         leagueName: league.name,
         items: itemStates,
         topFarms,
+        evEntries,
+        metaTrend,
         now,
         config,
       });

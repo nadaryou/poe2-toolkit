@@ -172,6 +172,29 @@ export const discordNotificationLogs = sqliteTable(
   ]
 );
 
+export const metaBuildSnapshots = sqliteTable(
+  "meta_build_snapshots",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    leagueId: text("league_id")
+      .notNull()
+      .references(() => leagues.id, { onDelete: "cascade" }),
+    entityType: text("entity_type").notNull().default("class"),
+    entityName: text("entity_name").notNull(),
+    percentage: real("percentage").notNull(),
+    trend: integer("trend").notNull().default(0),
+    totalBuilds: integer("total_builds").notNull().default(0),
+    fetchedAt: text("fetched_at").notNull(),
+  },
+  (table) => [
+    index("idx_meta_build_snapshots_lookup").on(
+      table.leagueId,
+      table.entityType,
+      table.fetchedAt
+    ),
+  ]
+);
+
 export type League = typeof leagues.$inferSelect;
 export type NewLeague = typeof leagues.$inferInsert;
 export type Item = typeof items.$inferSelect;
@@ -186,3 +209,5 @@ export type GamePatch = typeof gamePatches.$inferSelect;
 export type BuildProfileRow = typeof buildProfiles.$inferSelect;
 export type DiscordWatchlistRow = typeof discordWatchlist.$inferSelect;
 export type DiscordNotificationLogRow = typeof discordNotificationLogs.$inferSelect;
+
+export type MetaBuildSnapshotRow = typeof metaBuildSnapshots.$inferSelect;
