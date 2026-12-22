@@ -193,6 +193,6 @@ describe("discord notification engine", () => {
     });
 
     expect(digest.embeds).toHaveLength(1);
-    expect(digest.embeds[0].fields?.length).toBe(4);
+    expect(digest.embeds[0].fields?.length).toBe(6);
   });
 });

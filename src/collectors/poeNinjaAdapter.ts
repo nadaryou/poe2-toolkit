@@ -39,6 +39,36 @@ interface PoeNinjaExchangeOverview {
   items?: PoeNinjaCoreItem[];
 }
 
+interface PoeNinjaStashItemLine {
+  id?: number | string;
+  itemId?: string;
+  detailsId?: string;
+  name: string;
+  baseType?: string | null;
+  icon?: string | null;
+  category?: string | null;
+  primaryValue?: number | null;
+  listingCount?: number | null;
+  sparkline?: {
+    totalChange?: number;
+    data?: Array<number | null>;
+  };
+  sparkLine?: {
+    totalChange?: number;
+    data?: Array<number | null>;
+  };
+}
+
+interface PoeNinjaStashItemOverview {
+  core?: {
+    items?: PoeNinjaCoreItem[];
+    rates?: CurrencyRates;
+    primary?: string;
+    secondary?: string;
+  };
+  lines?: PoeNinjaStashItemLine[];
+}
+
 export const DEFAULT_POE_NINJA_CATEGORIES = [
   "Currency",
   "Fragments",
@@ -57,12 +87,25 @@ export const DEFAULT_POE_NINJA_CATEGORIES = [
   "Forgemarks",
 ] as const;
 
+export const DEFAULT_POE_NINJA_STASH_CATEGORIES = [
+  "UniqueAccessories",
+  "UniqueJewels",
+  "UniqueFlasks",
+  "UniqueArmours",
+  "UniqueWeapons",
+  "UniqueCharms",
+] as const;
+
 const LOW_CONFIDENCE_VOLUME_THRESHOLD = 10;
-const REQUEST_INTERVAL_MS = 1200;
+const UNIQUE_LOW_CONFIDENCE_LISTING_THRESHOLD = 10;
+const DEFAULT_UNIQUE_MIN_PRICE_DIVINE = 0.2;
+const REQUEST_INTERVAL_MS = 700;
 
 export interface PoeNinjaAdapterOptions {
   userAgent?: string;
   categories?: string[];
+  stashCategories?: string[];
+  uniqueMinPriceDivine?: number;
 }
 
 function slugify(value: string): string {
@@ -86,6 +129,19 @@ export function parseCategoriesList(raw?: string): string[] {
     .map((c) => c.trim())
     .filter((c) => c.length > 0);
   return parsed.length > 0 ? parsed : [...DEFAULT_POE_NINJA_CATEGORIES];
+}
+
+export function parseStashCategoriesList(raw?: string): string[] {
+  if (raw === undefined || raw.trim().length === 0) {
+    return [...DEFAULT_POE_NINJA_STASH_CATEGORIES];
+  }
+  if (raw.trim().toLowerCase() === "none") {
+    return [];
+  }
+  return raw
+    .split(",")
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
 }
 
 class HttpStatusError extends Error {
@@ -122,17 +178,15 @@ async function fetchJsonWithRetry<T>(
         await sleep(waitMs);
         lastError = new HttpStatusError(
           response.status,
-          `HTTP ${response.status} from ${url}`
-        );
-        continue;
-      }
-
-      throw new HttpStatusError(
-        response.status,
-        `HTTP ${response.status} ${response.statusText} from ${url}`
+          `HTTP ${response.status} from ${url}` ); continue; }  throw new HttpStatusError( response.status, `HTTP ${response.status} ${response.statusText} from${url}`
       );
     } catch (error) {
-      if (error instanceof HttpStatusError && error.status >= 400 && error.status < 500 && error.status !== 429) {
+      if (
+        error instanceof HttpStatusError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 429
+      ) {
         throw error;
       }
       lastError = error;
@@ -149,11 +203,23 @@ export class PoeNinjaAdapter implements PriceSourceAdapter {
   readonly sourceId = "poe.ninja";
   private readonly userAgent: string;
   private readonly categories: string[];
+  private readonly stashCategories: string[];
+  private readonly uniqueMinPriceDivine: number;
 
   constructor(options?: string | PoeNinjaAdapterOptions) {
+    const envUniqueMin = Number(process.env.POE2_UNIQUE_MIN_DIVINE);
+    const defaultUniqueMin =
+      Number.isFinite(envUniqueMin) && envUniqueMin >= 0
+        ? envUniqueMin
+        : DEFAULT_UNIQUE_MIN_PRICE_DIVINE;
+
     if (typeof options === "string") {
       this.userAgent = options;
       this.categories = parseCategoriesList(process.env.POE2_FETCH_CATEGORIES);
+      this.stashCategories = parseStashCategoriesList(
+        process.env.POE2_FETCH_STASH_CATEGORIES
+      );
+      this.uniqueMinPriceDivine = defaultUniqueMin;
     } else {
       this.userAgent =
         options?.userAgent ??
@@ -163,6 +229,12 @@ export class PoeNinjaAdapter implements PriceSourceAdapter {
         options?.categories && options.categories.length > 0
           ? options.categories
           : parseCategoriesList(process.env.POE2_FETCH_CATEGORIES);
+      this.stashCategories =
+        options?.stashCategories !== undefined
+          ? options.stashCategories
+          : parseStashCategoriesList(process.env.POE2_FETCH_STASH_CATEGORIES);
+      this.uniqueMinPriceDivine =
+        options?.uniqueMinPriceDivine ?? defaultUniqueMin;
     }
   }
 
@@ -170,12 +242,14 @@ export class PoeNinjaAdapter implements PriceSourceAdapter {
     const fetchedAt = new Date().toISOString();
     const recordMap = new Map<string, CollectedPriceRecord>();
     let succeededCategories = 0;
+    let requestCount = 0;
+    let fallbackRates: CurrencyRates = {};
 
-    for (let i = 0; i < this.categories.length; i++) {
-      const categoryType = this.categories[i];
-      if (i > 0) {
+    for (const categoryType of this.categories) {
+      if (requestCount > 0) {
         await sleep(REQUEST_INTERVAL_MS);
       }
+      requestCount++;
 
       const url = new URL(
         "https://poe.ninja/poe2/api/economy/exchange/current/overview"
@@ -191,12 +265,15 @@ export class PoeNinjaAdapter implements PriceSourceAdapter {
         );
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
-        console.warn(`[poe.ninja] skip category=${categoryType}: ${msg}`);
+        console.warn(`[poe.ninja] skip category=${categoryType}:${msg}`);
         continue;
       }
 
       const coreItems = data.core?.items ?? [];
       const coreRates = data.core?.rates ?? {};
+      if (Object.keys(coreRates).length > 0) {
+        fallbackRates = { ...fallbackRates, ...coreRates };
+      }
       const primaryCurrency = data.core?.primary ?? "divine";
       const lines = data.lines ?? [];
       const overviewItems = data.items ?? [];
@@ -290,6 +367,108 @@ export class PoeNinjaAdapter implements PriceSourceAdapter {
 
       console.log(
         `[poe.ninja] category=${categoryType} items=${addedInCategory}`
+      );
+    }
+
+    for (const stashType of this.stashCategories) {
+      if (requestCount > 0) {
+        await sleep(REQUEST_INTERVAL_MS);
+      }
+      requestCount++;
+
+      const url = new URL(
+        "https://poe.ninja/poe2/api/economy/stash/current/item/overview"
+      );
+      url.searchParams.set("league", leagueName);
+      url.searchParams.set("type", stashType);
+
+      let data: PoeNinjaStashItemOverview;
+      try {
+        data = await fetchJsonWithRetry<PoeNinjaStashItemOverview>(
+          url.toString(),
+          this.userAgent
+        );
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.warn(`[poe.ninja] skip stash=${stashType}:${msg}`);
+        continue;
+      }
+
+      const coreRates =
+        data.core?.rates && Object.keys(data.core.rates).length > 0
+          ? { ...fallbackRates, ...data.core.rates }
+          : fallbackRates;
+      const primaryCurrency = data.core?.primary ?? "divine";
+      const lines = data.lines ?? [];
+      const categorySlug = slugify(stashType.replace(/([a-z0-9])([A-Z])/g, "$1-$2"));
+
+      succeededCategories++;
+
+      let addedInCategory = 0;
+      for (const line of lines) {
+        if (
+          !line.name ||
+          typeof line.primaryValue !== "number" ||
+          !Number.isFinite(line.primaryValue) ||
+          line.primaryValue <= 0
+        ) {
+          continue;
+        }
+
+        const prices = convertFromPrimaryCurrency(
+          primaryCurrency,
+          line.primaryValue,
+          coreRates
+        );
+        if (
+          prices.priceDivine === null ||
+          prices.priceDivine < this.uniqueMinPriceDivine
+        ) {
+          continue;
+        }
+
+        const detailsSlug =
+          line.detailsId && line.detailsId.trim().length > 0
+            ? slugify(line.detailsId)
+            : slugify(
+                line.baseType ? `${line.name}-${line.baseType}` : line.name
+              );
+        const itemId = `${categorySlug}:${detailsSlug}`;
+        const listingCount =
+          typeof line.listingCount === "number" &&
+          Number.isFinite(line.listingCount)
+            ? Math.round(line.listingCount)
+            : null;
+        const sparklineChange =
+          line.sparkline?.totalChange ?? line.sparkLine?.totalChange ?? null;
+
+        recordMap.set(itemId, {
+          itemId,
+          externalId: `${stashType}:${line.detailsId ?? line.id ?? detailsSlug}`,
+          nameEn: line.name,
+          category: categorySlug,
+          baseType: line.baseType ?? null,
+          iconUrl: line.icon ?? null,
+          priceDivine: prices.priceDivine,
+          priceExalted: prices.priceExalted,
+          priceChaos: prices.priceChaos,
+          listingCount,
+          lowConfidence:
+            listingCount === null ||
+            listingCount < UNIQUE_LOW_CONFIDENCE_LISTING_THRESHOLD,
+          metadata: {
+            overviewType: stashType,
+            sourceKind: "stash-item",
+            itemSubCategory: line.category ?? null,
+            detailsId: line.detailsId ?? null,
+            sparklineChange,
+          },
+        });
+        addedInCategory++;
+      }
+
+      console.log(
+        `[poe.ninja] stash=${stashType} kept=${addedInCategory}/${lines.length} (>=${this.uniqueMinPriceDivine} div)`
       );
     }
 

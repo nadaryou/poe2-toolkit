@@ -54,6 +54,22 @@ export function parseNotifyConfigFromEnv(): NotifyConfig {
       "DISCORD_MOVER_MIN_DIVINE",
       DEFAULT_NOTIFY_CONFIG.moverMinPriceDivine
     ),
+    equipmentThresholdPercent: num(
+      "DISCORD_EQUIP_THRESHOLD_PCT",
+      DEFAULT_NOTIFY_CONFIG.equipmentThresholdPercent
+    ),
+    equipmentMinPriceDivine: num(
+      "DISCORD_EQUIP_MIN_DIVINE",
+      DEFAULT_NOTIFY_CONFIG.equipmentMinPriceDivine
+    ),
+    equipmentMinDeltaDivine: num(
+      "DISCORD_EQUIP_MIN_DELTA_DIVINE",
+      DEFAULT_NOTIFY_CONFIG.equipmentMinDeltaDivine
+    ),
+    equipmentMinListingCount: num(
+      "DISCORD_EQUIP_MIN_LISTING",
+      DEFAULT_NOTIFY_CONFIG.equipmentMinListingCount
+    ),
     rateCooldownHours: num(
       "DISCORD_RATE_COOLDOWN_HOURS",
       DEFAULT_NOTIFY_CONFIG.rateCooldownHours
@@ -67,6 +83,7 @@ export function parseNotifyConfigFromEnv(): NotifyConfig {
         ? digestHoursJst
         : DEFAULT_NOTIFY_CONFIG.digestHoursJst,
     maxMoversPerSide: DEFAULT_NOTIFY_CONFIG.maxMoversPerSide,
+    maxEquipmentMoversPerSide: DEFAULT_NOTIFY_CONFIG.maxEquipmentMoversPerSide,
   };
 }
 
@@ -351,7 +368,7 @@ export async function runDiscordNotification(options: {
       recordNotificationLogs(evaluation.dedupeEntries, nowIso);
       sentCount++;
       details.push(
-        `毎時アラートを送信しました (rates=${evaluation.rateAlerts.length}, up=${evaluation.gainers.length}, down=${evaluation.losers.length}, watch=${evaluation.watchAlerts.length})`
+        `毎時アラートを送信しました (rates=${evaluation.rateAlerts.length}, up=${evaluation.gainers.length}, down=${evaluation.losers.length}, equipUp=${evaluation.equipmentGainers?.length ?? 0}, equipDown=${evaluation.equipmentLosers?.length ?? 0}, watch=${evaluation.watchAlerts.length})`
       );
     }
   }
@@ -369,6 +386,7 @@ export async function runDiscordNotification(options: {
         items: itemStates,
         topFarms,
         now,
+        config,
       });
 
       if (dryRun) {

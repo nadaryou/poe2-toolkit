@@ -67,21 +67,35 @@ export interface NotifyConfig {
   rateChangeThresholdPercent: number;
   moverThresholdPercent: number;
   moverMinPriceDivine: number;
+  equipmentThresholdPercent: number;
+  equipmentMinPriceDivine: number;
+  equipmentMinDeltaDivine: number;
+  equipmentMinListingCount: number;
   rateCooldownHours: number;
   alertCooldownHours: number;
   digestHoursJst: number[];
   maxMoversPerSide: number;
+  maxEquipmentMoversPerSide: number;
 }
 
 export const DEFAULT_NOTIFY_CONFIG: NotifyConfig = {
   rateChangeThresholdPercent: 3,
   moverThresholdPercent: 15,
   moverMinPriceDivine: 0.1,
+  equipmentThresholdPercent: 15,
+  equipmentMinPriceDivine: 1.0,
+  equipmentMinDeltaDivine: 0.2,
+  equipmentMinListingCount: 10,
   rateCooldownHours: 3,
   alertCooldownHours: 12,
   digestHoursJst: [8, 20],
   maxMoversPerSide: 5,
+  maxEquipmentMoversPerSide: 3,
 };
+
+export function isEquipmentCategory(category: string): boolean {
+  return category.startsWith("unique-");
+}
 
 export interface MajorRateSnapshot {
   exaltedPerDivine: number | null;
@@ -109,6 +123,7 @@ export interface TriggeredMoverAlert {
   displayName: string;
   currentDivine: number;
   baselineDivine: number;
+  deltaDivine?: number;
   changePercent: number;
   basisLabel: "24h" | "前回比";
   direction: "up" | "down";
@@ -131,6 +146,8 @@ export interface HourlyEvaluationResult {
   rateAlerts: TriggeredRateAlert[];
   gainers: TriggeredMoverAlert[];
   losers: TriggeredMoverAlert[];
+  equipmentGainers?: TriggeredMoverAlert[];
+  equipmentLosers?: TriggeredMoverAlert[];
   watchAlerts: TriggeredWatchAlert[];
   dedupeEntries: Array<{ dedupeKey: string; kind: "rate" | "mover" | "watch"; summary: string }>;
 }
@@ -157,6 +174,11 @@ function pctDiff(current: number | null, base: number | null): number | null {
     return null;
   }
   return Math.round(((current - base) / base) * 10000) / 100;
+}
+
+function formatSignedDivineDelta(delta: number): string {
+  const sign = delta >= 0 ? "+" : "-";
+  return `${sign}${formatPrice(Math.abs(delta))} div`;
 }
 
 function formatItemDisplay(item: { nameEn: string; nameJa: string | null }): string {
@@ -300,14 +322,56 @@ export function evaluateHourlyAlerts(params: {
   }
 
   const moverCandidates: TriggeredMoverAlert[] = [];
+  const equipmentCandidates: TriggeredMoverAlert[] = [];
+
   for (const item of params.items) {
     if (item.latest.lowConfidence) continue;
     const currentDiv = item.latest.priceDivine;
-    if (currentDiv === null || currentDiv < cfg.moverMinPriceDivine) continue;
+    if (currentDiv === null) continue;
 
     const baselineSnap = item.snapshot24h ?? item.previous;
     if (!baselineSnap || baselineSnap.priceDivine === null) continue;
     const basisLabel: "24h" | "前回比" = item.snapshot24h ? "24h" : "前回比";
+
+    if (isEquipmentCategory(item.category)) {
+      if (currentDiv < cfg.equipmentMinPriceDivine) continue;
+      if (
+        item.latest.listingCount === null ||
+        item.latest.listingCount < cfg.equipmentMinListingCount
+      ) {
+        continue;
+      }
+
+      const deltaDiv =
+        Math.round((currentDiv - baselineSnap.priceDivine) * 10000) / 10000;
+      if (Math.abs(deltaDiv) < cfg.equipmentMinDeltaDivine) continue;
+
+      const change = pctDiff(currentDiv, baselineSnap.priceDivine);
+      if (change === null || Math.abs(change) < cfg.equipmentThresholdPercent) {
+        continue;
+      }
+
+      const direction: "up" | "down" = change >= 0 ? "up" : "down";
+      const key = `equip:${item.itemId}:${direction}`;
+      if (isInCooldown(key, params.recentLogs, cfg.alertCooldownHours, nowMs)) {
+        continue;
+      }
+
+      equipmentCandidates.push({
+        dedupeKey: key,
+        itemId: item.itemId,
+        displayName: formatItemDisplay(item),
+        currentDivine: currentDiv,
+        baselineDivine: baselineSnap.priceDivine,
+        deltaDivine: deltaDiv,
+        changePercent: change,
+        basisLabel,
+        direction,
+      });
+      continue;
+    }
+
+    if (currentDiv < cfg.moverMinPriceDivine) continue;
 
     const change = pctDiff(currentDiv, baselineSnap.priceDivine);
     if (change === null || Math.abs(change) < cfg.moverThresholdPercent) {
@@ -326,6 +390,8 @@ export function evaluateHourlyAlerts(params: {
       displayName: formatItemDisplay(item),
       currentDivine: currentDiv,
       baselineDivine: baselineSnap.priceDivine,
+      deltaDivine:
+        Math.round((currentDiv - baselineSnap.priceDivine) * 10000) / 10000,
       changePercent: change,
       basisLabel,
       direction,
@@ -342,7 +408,17 @@ export function evaluateHourlyAlerts(params: {
     .sort((a, b) => a.changePercent - b.changePercent)
     .slice(0, cfg.maxMoversPerSide);
 
-  for (const m of [...gainers, ...losers]) {
+  const equipmentGainers = equipmentCandidates
+    .filter((m) => m.direction === "up")
+    .sort((a, b) => b.changePercent - a.changePercent)
+    .slice(0, cfg.maxEquipmentMoversPerSide);
+
+  const equipmentLosers = equipmentCandidates
+    .filter((m) => m.direction === "down")
+    .sort((a, b) => a.changePercent - b.changePercent)
+    .slice(0, cfg.maxEquipmentMoversPerSide);
+
+  for (const m of [...gainers, ...losers, ...equipmentGainers, ...equipmentLosers]) {
     dedupeEntries.push({
       dedupeKey: m.dedupeKey,
       kind: "mover",
@@ -394,6 +470,8 @@ export function evaluateHourlyAlerts(params: {
     rateAlerts,
     gainers,
     losers,
+    equipmentGainers,
+    equipmentLosers,
     watchAlerts,
     dedupeEntries,
   };
@@ -407,6 +485,8 @@ export function buildHourlyAlertPayload(params: {
   const { evaluation, leagueName } = params;
   const timestamp = (params.now ?? new Date()).toISOString();
   const embeds: DiscordEmbed[] = [];
+  const equipGainers = evaluation.equipmentGainers ?? [];
+  const equipLosers = evaluation.equipmentLosers ?? [];
 
   if (evaluation.rateAlerts.length > 0) {
     const lines = evaluation.rateAlerts.map(
@@ -422,11 +502,16 @@ export function buildHourlyAlertPayload(params: {
     });
   }
 
-  if (evaluation.gainers.length > 0 || evaluation.losers.length > 0) {
+  if (
+    evaluation.gainers.length > 0 ||
+    evaluation.losers.length > 0 ||
+    equipGainers.length > 0 ||
+    equipLosers.length > 0
+  ) {
     const fields: DiscordEmbedField[] = [];
     if (evaluation.gainers.length > 0) {
       fields.push({
-        name: "📈 急騰アイテム",
+        name: "📈 急騰アイテム（消耗品・素材）",
         value: evaluation.gainers
           .map(
             (m) =>
@@ -438,7 +523,7 @@ export function buildHourlyAlertPayload(params: {
     }
     if (evaluation.losers.length > 0) {
       fields.push({
-        name: "📉 急落アイテム",
+        name: "📉 急落アイテム（消耗品・素材）",
         value: evaluation.losers
           .map(
             (m) =>
@@ -448,12 +533,46 @@ export function buildHourlyAlertPayload(params: {
           .slice(0, 1024),
       });
     }
+    if (equipGainers.length > 0) {
+      fields.push({
+        name: "⚔️ 装備・高額品 急騰 TOP3",
+        value: equipGainers
+          .map((m) => {
+            const deltaText =
+              m.deltaDivine !== undefined
+                ? ` / ${formatSignedDivineDelta(m.deltaDivine)}`
+                : "";
+            return `• **${m.displayName}**: ${formatPrice(m.currentDivine)} div (**${formatPercent(m.changePercent)}**${deltaText} / ${m.basisLabel})`;
+          })
+          .join("\n")
+          .slice(0, 1024),
+      });
+    }
+    if (equipLosers.length > 0) {
+      fields.push({
+        name: "🛡️ 装備・高額品 急落 TOP3",
+        value: equipLosers
+          .map((m) => {
+            const deltaText =
+              m.deltaDivine !== undefined
+                ? ` / ${formatSignedDivineDelta(m.deltaDivine)}`
+                : "";
+            return `• **${m.displayName}**: ${formatPrice(m.currentDivine)} div (**${formatPercent(m.changePercent)}**${deltaText} / ${m.basisLabel})`;
+          })
+          .join("\n")
+          .slice(0, 1024),
+      });
+    }
 
+    const totalUp = evaluation.gainers.length + equipGainers.length;
+    const totalDown = evaluation.losers.length + equipLosers.length;
     embeds.push({
       title: `🚨 相場急変アラート [${leagueName}]`,
-      color: evaluation.gainers.length >= evaluation.losers.length ? COLOR_GREEN : COLOR_RED,
+      color: totalUp >= totalDown ? COLOR_GREEN : COLOR_RED,
       fields,
-      footer: { text: "PoE2 Toolkit • 取引量十分 & ±15%以上（12hクールダウン）" },
+      footer: {
+        text: "PoE2 Toolkit • 消耗品(±15%) / 装備(1 div以上・±15% & ±0.2 div以上)・12hクールダウン",
+      },
       timestamp,
     });
   }
@@ -490,7 +609,9 @@ export function buildDigestPayload(params: {
   items: NotifyItemState[];
   topFarms: FarmDigestEntry[];
   now?: Date;
+  config?: Partial<NotifyConfig>;
 }): DiscordWebhookPayload {
+  const cfg: NotifyConfig = { ...DEFAULT_NOTIFY_CONFIG, ...params.config };
   const timestamp = (params.now ?? new Date()).toISOString();
   const rates = extractMajorRates(params.items);
 
@@ -511,9 +632,10 @@ export function buildDigestPayload(params: {
         }`
       : "—";
 
-  const rankedItems = params.items
+  const rankedConsumables = params.items
     .filter(
       (i) =>
+        !isEquipmentCategory(i.category) &&
         !i.latest.lowConfidence &&
         i.latest.priceDivine !== null &&
         i.latest.priceDivine >= 0.05
@@ -531,15 +653,69 @@ export function buildDigestPayload(params: {
       entry.change !== null && Number.isFinite(entry.change)
     );
 
-  const topGainers = [...rankedItems]
+  const topGainers = [...rankedConsumables]
     .filter((r) => r.change > 0)
     .sort((a, b) => b.change - a.change)
     .slice(0, 5);
 
-  const topLosers = [...rankedItems]
+  const topLosers = [...rankedConsumables]
     .filter((r) => r.change < 0)
     .sort((a, b) => a.change - b.change)
     .slice(0, 5);
+
+  const rankedEquipment = params.items
+    .filter(
+      (i) =>
+        isEquipmentCategory(i.category) &&
+        !i.latest.lowConfidence &&
+        i.latest.listingCount !== null &&
+        i.latest.listingCount >= cfg.equipmentMinListingCount &&
+        i.latest.priceDivine !== null &&
+        i.latest.priceDivine >= cfg.equipmentMinPriceDivine
+    )
+    .map((i) => {
+      const currentDiv = i.latest.priceDivine!;
+      if (i.snapshot24h?.priceDivine && i.snapshot24h.priceDivine > 0) {
+        const change = pctDiff(currentDiv, i.snapshot24h.priceDivine);
+        const deltaDivine =
+          Math.round((currentDiv - i.snapshot24h.priceDivine) * 10000) / 10000;
+        return { item: i, change, deltaDivine, basis: "24h" };
+      }
+      if (i.sparklineChange7d !== null && Number.isFinite(i.sparklineChange7d)) {
+        const change = i.sparklineChange7d;
+        const denom = 1 + change / 100;
+        const estBase = denom > 0.01 ? currentDiv / denom : 0;
+        const deltaDivine =
+          Math.round((currentDiv - estBase) * 10000) / 10000;
+        return { item: i, change, deltaDivine, basis: "7d" };
+      }
+      return { item: i, change: null, deltaDivine: null, basis: "7d" };
+    })
+    .filter(
+      (
+        entry
+      ): entry is {
+        item: NotifyItemState;
+        change: number;
+        deltaDivine: number;
+        basis: string;
+      } =>
+        entry.change !== null &&
+        entry.deltaDivine !== null &&
+        Number.isFinite(entry.change) &&
+        Math.abs(entry.change) >= cfg.equipmentThresholdPercent &&
+        Math.abs(entry.deltaDivine) >= cfg.equipmentMinDeltaDivine
+    );
+
+  const topEquipGainers = [...rankedEquipment]
+    .filter((r) => r.change > 0)
+    .sort((a, b) => b.change - a.change)
+    .slice(0, cfg.maxEquipmentMoversPerSide);
+
+  const topEquipLosers = [...rankedEquipment]
+    .filter((r) => r.change < 0)
+    .sort((a, b) => a.change - b.change)
+    .slice(0, cfg.maxEquipmentMoversPerSide);
 
   const fields: DiscordEmbedField[] = [
     {
@@ -547,7 +723,7 @@ export function buildDigestPayload(params: {
       value: `• Exalted Orb: ${exRateText}\n• Chaos Orb: ${chaosRateText}`,
     },
     {
-      name: "📈 値上がり TOP5",
+      name: "📈 消耗品・素材 値上がり TOP5",
       value:
         topGainers.length > 0
           ? topGainers
@@ -560,7 +736,7 @@ export function buildDigestPayload(params: {
           : "該当データなし",
     },
     {
-      name: "📉 値下がり TOP5",
+      name: "📉 消耗品・素材 値下がり TOP5",
       value:
         topLosers.length > 0
           ? topLosers
@@ -571,6 +747,32 @@ export function buildDigestPayload(params: {
               .join("\n")
               .slice(0, 1024)
           : "該当データなし",
+    },
+    {
+      name: "⚔️ 装備・高額品 値上がり TOP3",
+      value:
+        topEquipGainers.length > 0
+          ? topEquipGainers
+              .map(
+                (r, idx) =>
+                  `${idx + 1}. **${formatItemDisplay(r.item)}** — ${formatPrice(r.item.latest.priceDivine)} div (**${formatPercent(r.change)}** / ${formatSignedDivineDelta(r.deltaDivine)} / ${r.basis})`
+              )
+              .join("\n")
+              .slice(0, 1024)
+          : "該当なし（1 div以上 / ±15% & ±0.2 div以上）",
+    },
+    {
+      name: "🛡️ 装備・高額品 値下がり TOP3",
+      value:
+        topEquipLosers.length > 0
+          ? topEquipLosers
+              .map(
+                (r, idx) =>
+                  `${idx + 1}. **${formatItemDisplay(r.item)}** — ${formatPrice(r.item.latest.priceDivine)} div (**${formatPercent(r.change)}** / ${formatSignedDivineDelta(r.deltaDivine)} / ${r.basis})`
+              )
+              .join("\n")
+              .slice(0, 1024)
+          : "該当なし（1 div以上 / ±15% & ±0.2 div以上）",
     },
   ];
 
@@ -609,7 +811,7 @@ export function buildTestWebhookPayload(leagueName: string): DiscordWebhookPaylo
     embeds: [
       {
         title: "✅ Discord Webhook 接続テスト成功",
-        description: `**PoE2 Toolkit** からの通知設定が完了しました。\n対象リーグ: **${leagueName}**\n\n• 毎時チェック：急騰/急落 (±15%)・主要レート急変 (±3%)・ウォッチリスト到達時のみ通知\n• 定期ダイジェスト：毎日 JST 08:00 / 20:00 に相場TOP5＆ファーム時給TOP3を通知`,
+        description: `**PoE2 Toolkit** からの通知設定が完了しました。\n対象リーグ: **${leagueName}**\n\n• 毎時チェック：消耗品急変 (±15%)・装備高額品急変 (1 div以上 / ±15% & ±0.2 div以上)・主要レート急変 (±3%)・ウォッチリスト到達時のみ通知\n• 定期ダイジェスト：毎日 JST 08:00 / 20:00 に消耗品TOP5・装備TOP3・ファーム時給TOP3を通知`,
         color: COLOR_GREEN,
         footer: { text: "PoE2 Toolkit" },
         timestamp: new Date().toISOString(),
